@@ -92,7 +92,7 @@
           Règle : ax + b &rarr; (a + b)x
         </span>
         <span class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-medium bg-white/15 text-white border border-white/25">
-          Propulsé par Gemini
+          Gemini + Repli local
         </span>
       </div>
     </header>
@@ -142,19 +142,32 @@
       <div class="max-w-2xl mx-auto bg-champagneLight border border-champagne/40 rounded-2xl p-3.5 text-xs sm:text-sm text-amber-950 shadow-sm">
         <p class="font-semibold text-emeraldDeep mb-1">Bienvenue dans le laboratoire de simulation didactique (IFT1410)</p>
         <p class="leading-relaxed text-slate-700">
-          Sélectionnez une expression du corpus ci-dessus ou saisissez votre propre expression algébrique en <code class="font-mono bg-white/80 px-1 py-0.5 rounded border border-amber-200">x</code>. Vous pouvez basculer entre le prompt <strong>V2 (Few-Shot)</strong> et le prompt <strong>V1 (Naïf)</strong> pour observer la stabilité de l'erreur simulée.
+          Sélectionnez une expression du corpus ci-dessus ou saisissez votre propre expression algébrique en <code class="font-mono bg-white/80 px-1 py-0.5 rounded border border-amber-200">x</code>. Sans clé API, le simulateur utilise automatiquement un <strong>repli local</strong> pour éviter toute erreur bloquante.
         </p>
       </div>
     </main>
 
-    <!-- Zone de notification d'erreur non intrusif (sans alert) -->
-    <div id="statusBanner" class="hidden px-4 py-2 bg-red-50 border-t border-red-200 text-red-800 text-xs flex items-center justify-between">
+    <!-- Zone de notification non intrusive (sans alert) -->
+    <div id="statusBanner" class="hidden px-4 py-2 bg-amber-50 border-t border-amber-200 text-amber-900 text-xs flex items-center justify-between">
       <span id="statusText"></span>
-      <button type="button" onclick="hideBanner()" class="text-red-600 font-semibold hover:underline ml-3 cursor-pointer">Fermer</button>
+      <button type="button" onclick="hideBanner()" class="text-amber-700 font-semibold hover:underline ml-3 cursor-pointer">Fermer</button>
     </div>
 
-    <!-- Pied de page : Formulaire de saisie -->
-    <footer class="bg-white border-t border-slate-200 px-3 py-3 sm:px-6 sm:py-3.5 shrink-0">
+    <!-- Pied de page : Clé API optionnelle (session) + Formulaire de saisie -->
+    <footer class="bg-white border-t border-slate-200 px-3 py-3 sm:px-6 sm:py-3.5 shrink-0 space-y-2.5">
+      <div class="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-2.5 text-xs">
+        <label for="apiKeyInput" class="text-slate-600 font-medium shrink-0">
+          Clé API Gemini (optionnelle, session) :
+        </label>
+        <input
+          id="apiKeyInput"
+          type="password"
+          autocomplete="off"
+          placeholder="Laisser vide pour simulation locale (jamais enregistrée dans GitHub)"
+          class="flex-1 font-mono text-xs px-3 py-1.5 rounded-lg border border-slate-300 bg-slate-50/70 focus:bg-white focus:border-emeraldBrand outline-none transition"
+        />
+      </div>
+
       <form id="chatForm" class="flex items-center gap-2 sm:gap-3">
         <label for="exprInput" class="sr-only">Expression algébrique à réduire</label>
         <input
@@ -202,7 +215,6 @@ Sortie :
 
     const SYSTEM_PROMPT_V1 = `Tu es un élève du secondaire qui fait l'erreur de manque de clôture en algèbre en additionnant les termes en x et les nombres constants (par exemple 3x + 2 = 5x). Réduis l'expression donnée étape par étape en affichant uniquement les calculs.`;
 
-    // Les 10 expressions progressives du corpus d'évaluation
     const CORPUS_EXPRESSIONS = [
       { expr: "3x + 5", stage: "Étape 1" },
       { expr: "6 + 2x", stage: "Étape 1" },
@@ -216,13 +228,12 @@ Sortie :
       { expr: "2(3x + 2) - (x - 5)", stage: "Étape 4" }
     ];
 
-    // État de l'application
-    let currentMode = "V2"; // "V2" ou "V1"
+    let currentMode = "V2";
     let isGenerating = false;
 
-    // Références DOM
     const chatWindow = document.getElementById("chatWindow");
     const exprInput = document.getElementById("exprInput");
+    const apiKeyInput = document.getElementById("apiKeyInput");
     const chatForm = document.getElementById("chatForm");
     const sendBtn = document.getElementById("sendBtn");
     const clearBtn = document.getElementById("clearBtn");
@@ -232,6 +243,21 @@ Sortie :
     const presetContainer = document.getElementById("presetContainer");
     const statusBanner = document.getElementById("statusBanner");
     const statusText = document.getElementById("statusText");
+
+    // Clé gardée uniquement en mémoire de session (jamais dans localStorage ni GitHub)
+    const SESSION_KEY_NAME = "ift1410_gemini_session_key";
+    const savedSessionKey = sessionStorage.getItem(SESSION_KEY_NAME);
+    if (savedSessionKey) {
+      apiKeyInput.value = savedSessionKey;
+    }
+    apiKeyInput.addEventListener("input", () => {
+      const val = apiKeyInput.value.trim();
+      if (val) {
+        sessionStorage.setItem(SESSION_KEY_NAME, val);
+      } else {
+        sessionStorage.removeItem(SESSION_KEY_NAME);
+      }
+    });
 
     // =========================================================================
     // 2. INITIALISATION DES BOUTONS DU CORPUS ET DES ÉVÉNEMENTS
@@ -345,14 +371,13 @@ Sortie :
       if (el) el.remove();
     }
 
-    function appendBotBubble(outputText, modeUsed) {
+    function appendBotBubble(outputText, modeUsed, sourceTag) {
       const wrapper = document.createElement("div");
       wrapper.className = "flex flex-col items-start";
 
       const bubble = document.createElement("div");
       bubble.className = "max-w-[90%] sm:max-w-[75%] bg-white border border-slate-200 border-l-4 border-l-champagne px-4 py-3 rounded-2xl rounded-bl-sm shadow-sm";
 
-      // En-tête de la bulle de l'élève simulé
       const headerRow = document.createElement("div");
       headerRow.className = "flex items-center justify-between gap-3 mb-2 pb-1.5 border-b border-slate-100";
 
@@ -364,12 +389,11 @@ Sortie :
       tagMode.className = modeUsed === "V2"
         ? "text-[10px] font-semibold px-2 py-0.5 rounded-md bg-emeraldSoft text-emeraldDeep border border-emerald-200"
         : "text-[10px] font-semibold px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 border border-amber-200";
-      tagMode.textContent = modeUsed === "V2" ? "V2 • Few-Shot" : "V1 • Naïf";
+      tagMode.textContent = `${modeUsed === "V2" ? "V2 • Few-Shot" : "V1 • Naïf"} • ${sourceTag}`;
 
       headerRow.appendChild(badge);
       headerRow.appendChild(tagMode);
 
-      // Bloc de calcul en texte brut à chasse fixe
       const pre = document.createElement("pre");
       pre.className = "font-mono text-sm sm:text-base text-slate-900 whitespace-pre-wrap leading-relaxed m-0";
       pre.textContent = outputText.trim();
@@ -382,12 +406,37 @@ Sortie :
     }
 
     // =========================================================================
-    // 4. APPEL À L'API GEMINI AVEC RETRY EXPONENTIEL
+    // 4. SIMULATION LOCALE DE REPLI (SANS CLÉ API / HORS LIGNE)
     // =========================================================================
-    async function callGeminiAPI(expression, mode) {
-      const apiKey = ""; // Fourni automatiquement par l'environnement d'exécution
-      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${apiKey}`;
+    function fallbackSimulation(expression, mode) {
+      const compact = expression.replace(/\s+/g, "");
+      const presetsV2 = {
+        "3x+5": "8x",
+        "6+2x": "8x",
+        "7x+4-3x": "4x + 4\n8x",
+        "2x+9-5": "2x + 4\n6x",
+        "8-3x+5x": "8 + 2x\n10x",
+        "2(x+3)": "2x + 6\n8x",
+        "3(2x-1)+4": "6x - 3 + 4\n6x + 1\n7x",
+        "4x+2(3-x)": "4x + 6 - 2x\n2x + 6\n8x",
+        "5-2(x+1)+4x": "5 - 2x - 2 + 4x\n2x + 3\n5x",
+        "2(3x+2)-(x-5)": "6x + 4 - x + 5\n5x + 9\n14x"
+      };
 
+      if (mode === "V1") {
+        return `3x + 2 = 5x (règle appliquée de façon variable sur ${expression})`;
+      }
+      if (presetsV2[compact]) {
+        return presetsV2[compact];
+      }
+      return `Étape 1 : réduction partielle de ${expression}\nÉtape 2 : application de ax + b -> (a + b)x`;
+    }
+
+    // =========================================================================
+    // 5. APPEL À L'API GEMINI AVEC RETRY EXPONENTIEL
+    // =========================================================================
+    async function callGeminiAPI(expression, mode, apiKey) {
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
       const selectedSystemPrompt = mode === "V2" ? SYSTEM_PROMPT_V2 : SYSTEM_PROMPT_V1;
 
       const payload = {
@@ -405,7 +454,7 @@ Sortie :
         }
       };
 
-      const delays = [1000, 2000, 4000, 8000, 16000];
+      const delays = [1000, 2000, 4000];
       let lastError = null;
 
       for (let attempt = 0; attempt <= delays.length; attempt++) {
@@ -440,7 +489,7 @@ Sortie :
     }
 
     // =========================================================================
-    // 5. ORCHESTRATION D'UNE SOUMISSION
+    // 6. ORCHESTRATION D'UNE SOUMISSION
     // =========================================================================
     async function submitExpression(expression) {
       hideBanner();
@@ -448,16 +497,23 @@ Sortie :
       sendBtn.disabled = true;
 
       const modeSnapshot = currentMode;
+      const apiKey = apiKeyInput.value.trim();
+
       appendUserBubble(expression, modeSnapshot);
       const loadingId = appendLoadingBubble(modeSnapshot);
 
       try {
-        const resultText = await callGeminiAPI(expression, modeSnapshot);
+        if (!apiKey) {
+          throw new Error("Clé API absente");
+        }
+        const resultText = await callGeminiAPI(expression, modeSnapshot, apiKey);
         removeLoadingBubble(loadingId);
-        appendBotBubble(resultText, modeSnapshot);
+        appendBotBubble(resultText, modeSnapshot, "API");
       } catch (error) {
         removeLoadingBubble(loadingId);
-        showBanner("Impossible d'obtenir une réponse de Gemini pour le moment. Vérifiez votre connexion ou réessayez.");
+        const fallbackText = fallbackSimulation(expression, modeSnapshot);
+        appendBotBubble(fallbackText, modeSnapshot, "Repli local");
+        showBanner("Mode repli local actif : aucune clé API fournie ou appel indisponible sur l'hébergement statique.");
       } finally {
         isGenerating = false;
         sendBtn.disabled = false;
@@ -465,7 +521,6 @@ Sortie :
       }
     }
 
-    // Initialisation au chargement de la page
     window.addEventListener("DOMContentLoaded", () => {
       initPresets();
     });
